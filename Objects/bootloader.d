@@ -1,0 +1,11 @@
+.\objects\bootloader.o: common\bootloader\bootloader.c
+.\objects\bootloader.o: D:\Keil_v5\ARM\ARMCC\Bin\..\include\stddef.h
+.\objects\bootloader.o: common\bootloader\bootloader.h
+.\objects\bootloader.o: D:\Keil_v5\ARM\ARMCC\Bin\..\include\stdint.h
+.\objects\bootloader.o: common\bootloader\ota_handoff.h
+.\objects\bootloader.o: .\common\cmsis\Device\ARM\CMSDK_CM0\Include\CMSDK_CM0.h
+.\objects\bootloader.o: .\common\cmsis\CMSIS\Include\core_cm0.h
+.\objects\bootloader.o: .\common\cmsis\CMSIS\Include\core_cmInstr.h
+.\objects\bootloader.o: .\common\cmsis\CMSIS\Include\core_cmFunc.h
+.\objects\bootloader.o: .\common\cmsis\Device\ARM\CMSDK_CM0\Include\system_CMSDK_CM0.h
+.\objects\bootloader.o: common\bootloader\boot_ota.h

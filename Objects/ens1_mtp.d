@@ -1,0 +1,11 @@
+.\objects\ens1_mtp.o: common\bootloader\ENS1_MTP.c
+.\objects\ens1_mtp.o: D:\Keil_v5\ARM\ARMCC\Bin\..\include\stddef.h
+.\objects\ens1_mtp.o: common\bootloader\bootloader.h
+.\objects\ens1_mtp.o: D:\Keil_v5\ARM\ARMCC\Bin\..\include\stdint.h
+.\objects\ens1_mtp.o: common\bootloader\ota_handoff.h
+.\objects\ens1_mtp.o: common\bootloader\ENS1_MTP.h
+.\objects\ens1_mtp.o: .\common\cmsis\Device\ARM\CMSDK_CM0\Include\CMSDK_CM0.h
+.\objects\ens1_mtp.o: .\common\cmsis\CMSIS\Include\core_cm0.h
+.\objects\ens1_mtp.o: .\common\cmsis\CMSIS\Include\core_cmInstr.h
+.\objects\ens1_mtp.o: .\common\cmsis\CMSIS\Include\core_cmFunc.h
+.\objects\ens1_mtp.o: .\common\cmsis\Device\ARM\CMSDK_CM0\Include\system_CMSDK_CM0.h

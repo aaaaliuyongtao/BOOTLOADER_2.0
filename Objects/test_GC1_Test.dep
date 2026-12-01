@@ -1,0 +1,38 @@
+Dependencies for Project 'test', Target 'GC1_Test': (DO NOT MODIFY !)
+CompilerVersion: 5060960::V5.06 update 7 (build 960)::.\ARMCC
+F (.\common\bootloader\bootloader.c)(0x6A54AEE0)(--c99 -c --cpu Cortex-M0 --li -g -O0 --apcs=interwork --split_sections -I .\common\cmsis\CMSIS\Include -I .\common\cmsis\Device\ARM\CMSDK_CM0\Include -I .\common\retarget-I.\RTE\_GC1_Test-ID:\Arm\Packs\ARM\CMSIS\5.8.0\CMSIS\Core\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARM\ARMCM0\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARMCM0\Include-D__UVISION_VERSION="536" -D_RTE_ -DARMCM0 -D_RTE_ -DCORTEX_M0 -DBOOTLOADER_BUILD-o .\objects\bootloader.o --omf_browse .\objects\bootloader.crf --depend .\objects\bootloader.d)
+I (common\bootloader\bootloader.h)(0x6A54AD44)
+I (D:\Keil_v5\ARM\ARMCC\include\stdint.h)(0x6025237E)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\CMSDK_CM0.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cm0.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cmInstr.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cmFunc.h)(0x66787CA4)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\system_CMSDK_CM0.h)(0x66787CA4)
+F (.\common\cmsis\Device\ARM\CMSDK_CM0\Source\ARM\startup_CMSDK_CM0.s)(0x66787CA4)(--cpu Cortex-M0 --li -g --apcs=interwork -I.\RTE\_GC1_Test-ID:\Arm\Packs\ARM\CMSIS\5.8.0\CMSIS\Core\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARM\ARMCM0\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARMCM0\Include--pd "__UVISION_VERSION SETA 536" --pd "_RTE_ SETA 1" --pd "ARMCM0 SETA 1" --pd "_RTE_ SETA 1"--list .\listings\startup_cmsdk_cm0.lst --xref -o .\objects\startup_cmsdk_cm0.o --depend .\objects\startup_cmsdk_cm0.d)
+F (.\common\cmsis\Device\ARM\CMSDK_CM0\Source\CMSDK_driver.c)(0x66787CA4)(--c99 -c --cpu Cortex-M0 --li -g -O0 --apcs=interwork --split_sections -I .\common\cmsis\CMSIS\Include -I .\common\cmsis\Device\ARM\CMSDK_CM0\Include -I .\common\retarget-I.\RTE\_GC1_Test-ID:\Arm\Packs\ARM\CMSIS\5.8.0\CMSIS\Core\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARM\ARMCM0\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARMCM0\Include-D__UVISION_VERSION="536" -D_RTE_ -DARMCM0 -D_RTE_ -DCORTEX_M0 -DBOOTLOADER_BUILD-o .\objects\cmsdk_driver.o --omf_browse .\objects\cmsdk_driver.crf --depend .\objects\cmsdk_driver.d)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\CMSDK_CM0.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cm0.h)(0x66787CA4)
+I (D:\Keil_v5\ARM\ARMCC\include\stdint.h)(0x6025237E)
+I (.\common\cmsis\CMSIS\Include\core_cmInstr.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cmFunc.h)(0x66787CA4)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\system_CMSDK_CM0.h)(0x66787CA4)
+F (.\common\cmsis\Device\ARM\CMSDK_CM0\Source\system_CMSDK_CM0.c)(0x66787CA4)(--c99 -c --cpu Cortex-M0 --li -g -O0 --apcs=interwork --split_sections -I .\common\cmsis\CMSIS\Include -I .\common\cmsis\Device\ARM\CMSDK_CM0\Include -I .\common\retarget-I.\RTE\_GC1_Test-ID:\Arm\Packs\ARM\CMSIS\5.8.0\CMSIS\Core\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARM\ARMCM0\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARMCM0\Include-D__UVISION_VERSION="536" -D_RTE_ -DARMCM0 -D_RTE_ -DCORTEX_M0 -DBOOTLOADER_BUILD-o .\objects\system_cmsdk_cm0.o --omf_browse .\objects\system_cmsdk_cm0.crf --depend .\objects\system_cmsdk_cm0.d)
+I (D:\Keil_v5\ARM\ARMCC\include\stdint.h)(0x6025237E)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\CMSDK_CM0.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cm0.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cmInstr.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cmFunc.h)(0x66787CA4)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\system_CMSDK_CM0.h)(0x66787CA4)
+F (.\common\retarget\retarget.c)(0x66787CA4)(--c99 -c --cpu Cortex-M0 --li -g -O0 --apcs=interwork --split_sections -I .\common\cmsis\CMSIS\Include -I .\common\cmsis\Device\ARM\CMSDK_CM0\Include -I .\common\retarget-I.\RTE\_GC1_Test-ID:\Arm\Packs\ARM\CMSIS\5.8.0\CMSIS\Core\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARM\ARMCM0\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARMCM0\Include-D__UVISION_VERSION="536" -D_RTE_ -DARMCM0 -D_RTE_ -DCORTEX_M0 -DBOOTLOADER_BUILD-o .\objects\retarget.o --omf_browse .\objects\retarget.crf --depend .\objects\retarget.d)
+I (D:\Keil_v5\ARM\ARMCC\include\stdio.h)(0x60252374)
+I (D:\Keil_v5\ARM\ARMCC\include\time.h)(0x60252378)
+I (D:\Keil_v5\ARM\ARMCC\include\rt_misc.h)(0x60252376)
+I (D:\Keil_v5\ARM\ARMCC\include\stddef.h)(0x6025237E)
+I (D:\Keil_v5\ARM\ARMCC\include\stdint.h)(0x6025237E)
+F (.\common\retarget\uart_stdout.c)(0x667B7B96)(--c99 -c --cpu Cortex-M0 --li -g -O0 --apcs=interwork --split_sections -I .\common\cmsis\CMSIS\Include -I .\common\cmsis\Device\ARM\CMSDK_CM0\Include -I .\common\retarget-I.\RTE\_GC1_Test-ID:\Arm\Packs\ARM\CMSIS\5.8.0\CMSIS\Core\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARM\ARMCM0\Include-ID:\Arm\Packs\ARM\CMSIS\5.8.0\Device\ARMCM0\Include-D__UVISION_VERSION="536" -D_RTE_ -DARMCM0 -D_RTE_ -DCORTEX_M0 -DBOOTLOADER_BUILD-o .\objects\uart_stdout.o --omf_browse .\objects\uart_stdout.crf --depend .\objects\uart_stdout.d)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\CMSDK_CM0.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cm0.h)(0x66787CA4)
+I (D:\Keil_v5\ARM\ARMCC\include\stdint.h)(0x6025237E)
+I (.\common\cmsis\CMSIS\Include\core_cmInstr.h)(0x66787CA4)
+I (.\common\cmsis\CMSIS\Include\core_cmFunc.h)(0x66787CA4)
+I (.\common\cmsis\Device\ARM\CMSDK_CM0\Include\system_CMSDK_CM0.h)(0x66787CA4)

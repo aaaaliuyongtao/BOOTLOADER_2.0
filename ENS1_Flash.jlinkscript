@@ -1,0 +1,5 @@
+// Retired: this attach hook previously erased sectors 26 and 27 on connect.
+int InitTarget(void) {
+  JLINK_SYS_Report("Legacy ENS1 flash hook disabled. Use the P0 partition programming script.");
+  return -1;
+}

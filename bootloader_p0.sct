@@ -1,0 +1,15 @@
+; Bootloader: MTP sectors 0-3, including all RAM initialization data.
+LR_IROM1 0x10000000 0x00001000 {
+  ER_IROM1 0x10000000 0x00001000 {
+    *.o (RESET, +First)
+    *(InRoot$$Sections)
+    .ANY (+RO)
+    .ANY (+XO)
+  }
+  RW_IRAM1 0x20000100 0x00000F00 {
+    .ANY (+RW +ZI)
+  }
+  BOOT_RAM 0x20001000 0x00000600 {
+    .ANY (.ramfunc)
+  }
+}

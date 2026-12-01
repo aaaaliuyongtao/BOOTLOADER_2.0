@@ -1,0 +1,12 @@
+.\objects\boot_ota.o: common\bootloader\boot_ota.c
+.\objects\boot_ota.o: D:\Keil_v5\ARM\ARMCC\Bin\..\include\stddef.h
+.\objects\boot_ota.o: D:\Keil_v5\ARM\ARMCC\Bin\..\include\stdint.h
+.\objects\boot_ota.o: .\common\cmsis\Device\ARM\CMSDK_CM0\Include\CMSDK_CM0.h
+.\objects\boot_ota.o: .\common\cmsis\CMSIS\Include\core_cm0.h
+.\objects\boot_ota.o: .\common\cmsis\CMSIS\Include\core_cmInstr.h
+.\objects\boot_ota.o: .\common\cmsis\CMSIS\Include\core_cmFunc.h
+.\objects\boot_ota.o: .\common\cmsis\Device\ARM\CMSDK_CM0\Include\system_CMSDK_CM0.h
+.\objects\boot_ota.o: common\bootloader\bootloader.h
+.\objects\boot_ota.o: common\bootloader\ota_handoff.h
+.\objects\boot_ota.o: common\bootloader\ENS1_MTP.h
+.\objects\boot_ota.o: common\bootloader\boot_ota.h

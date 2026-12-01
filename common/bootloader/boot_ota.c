@@ -1,0 +1,476 @@
+#include <stddef.h>
+#include <stdint.h>
+#include "CMSDK_CM0.h"
+#include "bootloader.h"
+#include "ENS1_MTP.h"
+#include "boot_ota.h"
+
+#define HEAD            OTA_FRAME_HEAD
+#define TAIL            OTA_FRAME_TAIL
+#define TRIGGER         OTA_TRIGGER_BYTE
+#define DATA_SIZE       256u
+#define BOOT_WINDOW_MS  250u  /* APP 有效时的上电监听窗口。 */
+#define SESSION_MS      6000u /* 握手后等待 START，或升级中等待后续数据。 */
+#define FRAME_GAP_MS    150u  /* 帧内相邻字节的接收超时。 */
+#define FINISH_WAIT_MS  3000u /* 提交后保留 FINISH 重发窗口。 */
+#define UART_ERRORS     0x1Eu
+
+#ifndef BOOT_OTA_BAUD
+#define BOOT_OTA_BAUD   115200u
+#endif
+#define BOOT_CLOCK_HZ   32000000u
+#define UART_DIV        ((BOOT_CLOCK_HZ + BOOT_OTA_BAUD * 8u) / (BOOT_OTA_BAUD * 16u) - 1u)
+
+enum { CMD_START = 1, CMD_DATA, CMD_FINISH, CMD_ABORT };
+
+/* 复用 1 KiB 缓冲区，接收时缓存 APP 整页，提交时在此构造 S26。 */
+static union {
+    uint32_t words[MTP_SECTOR_SIZE / 4u];
+    uint8_t bytes[MTP_SECTOR_SIZE];
+    BootMetadata metadata;
+} page;
+
+/* 帧格式：AA | 命令 | 序号 2B | 长度 2B | 载荷 | CRC8 | 05。缓冲区跳过 AA。 */
+static uint8_t frame[5u + DATA_SIZE + 2u];
+static uint32_t image_size, image_crc, image_version, received;
+static uint16_t next_seq, last_size;
+static uint32_t ticks;
+static uint32_t request_length;
+static int request_seen;
+
+/* 轮询 SysTick 计数标志，得到监听流程使用的毫秒计数。 */
+static uint32_t now(void)
+{
+    if ((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) != 0u) {
+        ++ticks;
+    }
+    return ticks;
+}
+
+/* 读取 APP 留在 SRAM 的一次性请求。长度为 0 表示只收到了 0xFE。 */
+static uint32_t take_app_request(void)
+{
+    volatile OtaBootRequest *request = (volatile OtaBootRequest *)OTA_HANDOFF_ADDRESS;
+    uint32_t length = request->frame_length;
+    uint32_t divisor = request->uart_divisor;
+    uint32_t i;
+
+    request_seen = 0;
+    request_length = 0u;
+    if (request->magic == OTA_HANDOFF_MAGIC && request->inverse_magic == ~OTA_HANDOFF_MAGIC &&
+        divisor >= 16u && divisor <= 1666u &&
+        (length == 0u || (length >= 17u && length <= OTA_START_FRAME_MAX &&
+                         request->frame[0] == OTA_FRAME_HEAD))) {
+        request_seen = 1;
+        request_length = length;
+        /* 跳过帧头，使跨复位收到的 START 与串口收到的帧共用缓冲格式。 */
+        for (i = 1u; i < length; ++i) {
+            frame[i - 1u] = request->frame[i];
+        }
+    } else {
+        divisor = UART_DIV;
+    }
+    /* 消费后立即清除标记，后续复位不会再次处理这份请求。 */
+    request->magic = 0u;
+    request->inverse_magic = 0u;
+    __DSB();
+    return divisor;
+}
+
+int BootOta_Init(void)
+{
+    uint32_t limit = 100000u;
+    uint32_t divisor = take_app_request();
+    /* 使用 32 MHz HSI。UART 优先沿用有效请求中保存的 APP 分频值。 */
+    CMSDK_SYSCON->HSI_CTRL = CMSDK_SYSCON_HSI_EN_Msk |
+        (3u << CMSDK_SYSCON_HSI_FREQ_Pos);
+    CMSDK_SYSCON->CLK_CFG &= ~(CMSDK_SYSCON_SYSCLK_SEL_Msk |
+                              CMSDK_SYSCON_AHB_PRES_Msk | CMSDK_SYSCON_APB_PRES_Msk);
+    while ((CMSDK_SYSCON->CLK_CFG & CMSDK_SYSCON_SYSCLK_SWSTS_Msk) != 0u) {
+        if (--limit == 0u) {
+            return 0;
+        }
+    }
+    CMSDK_SYSCON->AHB_CLKEN |= CMSDK_SYSCON_AHB_PORT_CLKEN_Msk;
+    CMSDK_SYSCON->APB_CLKEN |= 1u << 1; /* 使能 UART1 外设时钟。 */
+    /* GPIO12 接收，GPIO13 发送。UART1 用轮询收发。 */
+    CMSDK_GPIO->ALTFL = (CMSDK_GPIO->ALTFL & ~(0xFu << 24)) | (0x5u << 24);
+    CMSDK_GPIO->IE |= 1u << 12;
+    CMSDK_GPIO->OE |= 1u << 13;
+    CMSDK_UART1->IER = 0u;
+    CMSDK_UART1->MDR = 0u; /* 16 倍过采样。 */
+    CMSDK_UART1->DLL = divisor & 0xFFu;
+    CMSDK_UART1->DLH = divisor >> 8;
+    CMSDK_UART1->LCR = 3u; /* 8 数据位、无校验、1 停止位。 */
+    CMSDK_UART1->MCR = 0u;
+    CMSDK_UART1->FCR = 7u; /* 使能并清空收发 FIFO。 */
+    SysTick->LOAD = BOOT_CLOCK_HZ / 1000u - 1u;
+    SysTick->VAL = 0u;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+    return 1;
+}
+
+/* 发送互补字节应答。ACK 为 A5 5A，NAK 为 C3 3C。 */
+static void reply(int success)
+{
+    uint32_t start = now();
+    uint32_t value = success ? 0xA5u : 0xC3u;
+    unsigned i;
+    for (i = 0; i < 2u; ++i) {
+        while ((CMSDK_UART1->LSR & CMSDK_UART_LSR_THR_EMPTY_Msk) == 0u) {
+            if (now() - start >= FRAME_GAP_MS) {
+                return;
+            }
+        }
+        CMSDK_UART1->THR = value;
+        value ^= 0xFFu;
+    }
+}
+
+/* CRC8 初值为 0，多项式为 0x07，覆盖命令字至载荷末尾。 */
+static uint8_t frame_crc(const uint8_t *data, unsigned length)
+{
+    uint8_t crc = 0;
+    unsigned bit;
+    while (length-- != 0u) {
+        crc ^= *data++;
+        for (bit = 0; bit < 8u; ++bit) {
+            crc = (uint8_t)((crc << 1) ^ ((crc & 0x80u) ? 7u : 0u));
+        }
+    }
+    return crc;
+}
+
+static uint32_t read_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* 将点分版本号编码为整数，如 1.2.3 编码为 10203。 */
+static uint32_t parse_version(const uint8_t *p, unsigned length)
+{
+    uint32_t value = 0, part = 0;
+    unsigned i;
+    for (i = 0; i < length && p[i] != 0u; ++i) {
+        if (p[i] == '.') {
+            value = 100u * value + part;
+            part = 0;
+        } else if (p[i] >= '0' && p[i] <= '9') {
+            part = 10u * part + (p[i] - '0');
+        }
+    }
+    return 100u * value + part;
+}
+
+/* 以 APP 起始地址为基准，连续重写已缓存的一整页。 */
+static int write_page(uint32_t offset)
+{
+    uint32_t address = BOOT_APP_START_ADDR + offset;
+    return flash_sector_write(address, page.bytes, sizeof(page.bytes)) == MTP_OK;
+}
+
+/* Build a 64-byte BootMetadata record in the shared page buffer.
+   state = BOOT_META_VALID for a committed image, 0 while OTA is in progress. */
+static void metadata_build(uint32_t size, uint32_t crc, uint32_t version, uint32_t state)
+{
+    unsigned i;
+    for (i = 0; i < sizeof(page.words) / sizeof(page.words[0]); ++i) {
+        page.words[i] = 0xFFFFFFFFu;
+    }
+    for (i = 0; i < offsetof(BootMetadata, reserved) / sizeof(page.words[0]); ++i) {
+        page.words[i] = 0;
+    }
+    page.metadata.magic = BOOT_META_MAGIC;
+    page.metadata.sequence = 1u;
+    page.metadata.state = state;
+    page.metadata.image_size = size;
+    page.metadata.image_crc32 = crc;
+    page.metadata.version = version;
+    page.metadata.record_crc32 = Boot_Crc32(page.bytes, offsetof(BootMetadata, record_crc32));
+}
+
+static MtpResult metadata_build_and_write(uint32_t size, uint32_t crc, uint32_t version, uint32_t state)
+{
+    MtpResult result;
+
+    /* 先擦成空白再写，保证每次都是 1->0 写入。
+       直接在旧记录上覆写时，MTP 会在个别字上卡死（实测停在 0x1000683C 超时）。 */
+    result = flash_metadata_erase();
+    if (result != MTP_OK) {
+        return result;
+    }
+    metadata_build(size, crc, version, state);
+    return flash_metadata_write(page.bytes, sizeof(page.bytes));
+}
+
+/* Factory support: a virgin board only has the APP slot programmed and S26 is
+   blank. Hash the whole APP slot and commit a valid metadata record ourselves,
+   so production never has to touch S26. */
+BootStatus BootOta_FactoryCommit(const volatile uint32_t *vectors)
+{
+    uint32_t crc = Boot_Crc32((const volatile uint8_t *)vectors, BOOT_APP_MAX_SIZE);
+    if (metadata_build_and_write(BOOT_APP_MAX_SIZE, crc, 0u, BOOT_META_VALID) != MTP_OK) {
+        return BOOT_STATUS_INVALID_METADATA;
+    }
+    return BOOT_STATUS_HANDOFF;
+}
+static int handle_start(const uint8_t *data, unsigned length, int *app_valid)
+{
+    uint32_t size, crc;
+    if (length < 9u || data[8] > 16u || length != 9u + data[8]) {
+        return 0;
+    }
+    size = read_be32(data);
+    crc = read_be32(data + 4);
+    if (!Boot_ImageSizeValid(size)) {
+        return 0;
+    }
+    if (size == image_size && crc == image_crc && received == 0u) {
+        return 1; /* 首包 DATA 前收到同一镜像的 START 重发，补发 ACK。 */
+    }
+    image_size = 0;
+    *app_valid = 0; /* 即使擦除报告失败，S26 也可能已发生变化，因此禁止跳回旧 APP。 */
+    g_bootloader_status = BOOT_STATUS_INVALID_METADATA;
+    /* Write an "in progress" record instead of blanking S26: a failed transfer
+       must stay distinguishable from a virgin (never programmed) metadata page. */
+    if (metadata_build_and_write(size, crc, parse_version(data + 9, data[8]), 0u) != MTP_OK) {
+        return 0;
+    }
+    /* S26 已整页写为 0xFF 并回读确认，此后才允许接收 DATA 并写入 APP。 */
+    image_size = size;
+    image_crc = crc;
+    image_version = parse_version(data + 9, data[8]);
+    received = 0;
+    next_seq = 0;
+    return 1;
+}
+
+static int handle_data(const uint8_t *data, unsigned length, unsigned seq)
+{
+    uint32_t offset = received & (MTP_SECTOR_SIZE - 1u);
+    uint32_t remaining;
+    unsigned i;
+
+    if (image_size == 0u || length == 0u) {
+        return 0;
+    }
+    /* 主机可能因 ACK 丢失重发上一包，先对比序号、长度与缓存内容。 */
+    if (next_seq != 0u && seq == next_seq - 1u && length == last_size) {
+        offset = (received - length) & (MTP_SECTOR_SIZE - 1u);
+        for (i = 0; i < length; ++i) {
+            if (data[i] != page.bytes[offset + i]) {
+                return 0;
+            }
+        }
+        return 1; /* 内容一致则补发 ACK，无需再次写入 MTP。 */
+    }
+
+    /* DATA 从序号 0 开始。常规包为 256 B，最后一包可更短。 */
+    remaining = image_size - received;
+    if (seq != next_seq || length != (remaining < DATA_SIZE ? remaining : DATA_SIZE)) {
+        return 0;
+    }
+    for (i = 0; i < length; ++i) {
+        page.bytes[offset + i] = data[i];
+    }
+    /* 首包包含全部向量表，在擦写 APP 页前先检查向量的入口与栈指针。 */
+    if (received == 0u && !Boot_AppVectorsValid(page.words, image_size)) {
+        image_size = 0;
+        return 0;
+    }
+
+    /* 缓冲区凑满一页时写入 MTP，未满的最后一页留给 FINISH。 */
+    if (offset + length == MTP_SECTOR_SIZE && !write_page(received - offset)) {
+        image_size = 0;
+        return 0;
+    }
+    received += length;
+    last_size = (uint16_t)length;
+    ++next_seq;
+    return 1;
+}
+
+/* 按 check_app 的规则校验 S26 记录本身（magic / state / record_crc）。 */
+static int metadata_record_ok(void)
+{
+    const volatile BootMetadata *meta = (const volatile BootMetadata *)BOOT_META_ADDR;
+    if (meta->magic != BOOT_META_MAGIC || meta->state != BOOT_META_VALID) {
+        return 0;
+    }
+    return Boot_Crc32((const volatile uint8_t *)meta,
+                      (uint32_t)offsetof(BootMetadata, record_crc32)) == meta->record_crc32;
+}
+
+static int handle_finish(const uint8_t *data, unsigned length, int committed)
+{
+    uint32_t offset = received & (MTP_SECTOR_SIZE - 1u);
+    unsigned i;
+
+    /* FINISH 载荷为 4 字节镜像长度和 4 字节 CRC32，均按大端排列。 */
+    if (length != 8u || image_size == 0u || received != image_size ||
+        read_be32(data) != image_size || read_be32(data + 4) != image_crc) {
+        return 0;
+    }
+    if (committed) {
+        return 1; /* 最终 ACK 丢失时只补发应答，避免重复提交。 */
+    }
+    /* 尾页未满时用擦除值 0xFF 补齐，再写入 MTP。 */
+    if (offset != 0u) {
+        for (i = offset; i < sizeof(page.bytes); ++i) {
+            page.bytes[i] = 0xFFu;
+        }
+        if (!write_page(received - offset)) {
+            image_size = 0;
+            return 0;
+        }
+    }
+    /* 从 MTP 回读实际镜像并校验，通过后才提交 S26。 */
+    if (Boot_CheckImage(image_size, image_crc) != BOOT_STATUS_HANDOFF) {
+        image_size = 0;
+        return 0;
+    }
+
+    if (metadata_build_and_write(image_size, image_crc, image_version, BOOT_META_VALID) != MTP_OK) {
+        image_size = 0;
+        return 0;
+    }
+    /* 记录自检：临界写入可能骗过即时校验、几毫秒后才回弹，
+       这里等 20 ms 再按 check_app 的规则验一遍，失败重写一次。 */
+    mtp_settle_ms(20u);
+    if (!metadata_record_ok()) {
+        if (metadata_build_and_write(image_size, image_crc, image_version, BOOT_META_VALID) != MTP_OK) {
+            image_size = 0;
+            return 0;
+        }
+        mtp_settle_ms(20u);
+        if (!metadata_record_ok()) {
+            image_size = 0;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void BootOta_Listen(int app_valid)
+{
+    unsigned count = 0, length = 0;
+    uint32_t last = now();
+    uint32_t boot_wait_started = last;
+    uint32_t idle = BOOT_WINDOW_MS;
+    uint32_t committed_at = 0;
+    int committed = 0;
+
+    /* 接续 APP 消费的 0xFE，或重新校验 APP 保存的完整 START。 */
+    if (request_seen) {
+        int ok = request_length == 0u;
+        if (!ok) {
+            unsigned payload_size = request_length - 8u;
+            if (frame[0] == CMD_START &&
+                (((unsigned)frame[3] << 8) | frame[4]) == payload_size &&
+                frame[payload_size + 6u] == TAIL &&
+                frame[payload_size + 5u] == frame_crc(frame, payload_size + 5u)) {
+                ok = handle_start(&frame[5], payload_size, &app_valid);
+            }
+        }
+        request_seen = 0;
+        idle = SESSION_MS;
+        reply(ok);
+        boot_wait_started = last = now();
+    }
+
+    for (;;) {
+        uint32_t time = now();
+        uint32_t status = CMSDK_UART1->LSR;
+        uint8_t byte;
+
+        /* 给主机留下重发 FINISH 的时间，尽量等 UART 发送完成后再复位。 */
+        if (committed && time - committed_at >= FINISH_WAIT_MS &&
+            ((status & CMSDK_UART_LSR_TX_EMPTY_Msk) != 0u ||
+             time - committed_at >= FINISH_WAIT_MS + FRAME_GAP_MS)) {
+            NVIC_SystemReset();
+        }
+        /* 旧 APP 有效时结束监听并返回。失效时丢弃会话，继续等待重刷。 */
+        if (!committed && time - (app_valid ? boot_wait_started : last) >= idle) {
+            if (app_valid) {
+                return;
+            }
+            image_size = 0;
+            idle = SESSION_MS;
+        }
+        if (count != 0u && time - last >= FRAME_GAP_MS) {
+            count = 0;
+            reply(0);
+        }
+        if ((status & 1u) == 0u) {
+            continue;
+        }
+        byte = (uint8_t)CMSDK_UART1->RBR;
+        if ((status & UART_ERRORS) != 0u) {
+            count = 0;
+            continue;
+        }
+        if (count == 0u) {
+            if (byte == TRIGGER) {
+                if (!committed) {
+                    image_size = 0; /* 重新握手后，需要从 START 重发整包。 */
+                }
+                idle = SESSION_MS;
+                last = now();
+                boot_wait_started = last;
+                reply(1);
+            } else if (byte == HEAD) {
+                count = 1;
+                last = time;
+            }
+            continue;
+        }
+
+        frame[count++ - 1u] = byte;
+        last = time;
+        if (count == 6u) {
+            length = ((unsigned)frame[3] << 8) | frame[4];
+            if (length > DATA_SIZE) {
+                count = 0;
+                reply(0);
+            }
+        }
+        /* 整帧收齐并通过帧尾和 CRC8 检查后，再按命令分发。 */
+        if (count >= 8u && count == length + 8u) {
+            const uint8_t *data = &frame[5];
+            unsigned seq = ((unsigned)frame[1] << 8) | frame[2];
+            int ok = 0;
+            count = 0;
+            if (byte == TAIL && frame[5u + length] == frame_crc(frame, 5u + length)) {
+                switch (frame[0]) {
+                case CMD_START:
+                    if (!committed) {
+                        ok = handle_start(data, length, &app_valid);
+                        if (!app_valid) { idle = SESSION_MS; }
+                    }
+                    break;
+                case CMD_DATA:
+                    if (!committed) {
+                        ok = handle_data(data, length, seq);
+                    }
+                    break;
+                case CMD_FINISH:
+                    ok = handle_finish(data, length, committed);
+                    if (ok && !committed) {
+                        committed = 1;
+                        committed_at = now();
+                    }
+                    break;
+                case CMD_ABORT:
+                    if (!committed && length == 0u) {
+                        image_size = 0;
+                        ok = 1;
+                    }
+                    break;
+                }
+            }
+            reply(ok);
+            last = now();
+        }
+    }
+}
