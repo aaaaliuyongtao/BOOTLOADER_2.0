@@ -48,7 +48,8 @@ typedef enum {
     BOOT_STATUS_IMAGE_CRC_MISMATCH = 3,
     BOOT_STATUS_INVALID_VECTOR = 4,
     BOOT_STATUS_REMAP_FAILED = 5,
-    BOOT_STATUS_HANDOFF = 6 /* APP 已通过校验，可以在监听结束后跳转。 */
+    BOOT_STATUS_HANDOFF = 6,
+    BOOT_STATUS_CLOCK_FAILED = 7
 } BootStatus;
 
 uint32_t Boot_Crc32(const volatile uint8_t *bytes, uint32_t size);

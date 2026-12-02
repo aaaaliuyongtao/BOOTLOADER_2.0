@@ -137,8 +137,14 @@ int main(void)
     const volatile BootMetadata *metadata = (const volatile BootMetadata *)BOOT_META_ADDR;
     const volatile uint32_t *vectors = (const volatile uint32_t *)BOOT_APP_START_ADDR;
 
-    /* 先取出 APP 通过 SRAM 传来的 OTA 请求，再检查 Flash 中的 APP。 */
-    int uart_ready = BootOta_Init();
+    if (!BootClock_Init()) {
+        g_bootloader_status = BOOT_STATUS_CLOCK_FAILED;
+        for (;;) {
+            __NOP();
+        }
+    }
+
+    /* BootOta_Init() 已提前到 BootClock_Init() 里（HSI 切换之后）。 */
 
     g_bootloader_ready = 0x424F4F54u;
     g_bootloader_status = check_app(metadata);
@@ -148,16 +154,14 @@ int main(void)
         Boot_AppVectorsValid(vectors, BOOT_APP_MAX_SIZE)) {
         g_bootloader_status = BootOta_FactoryCommit(vectors);
     }
-    if (uart_ready) {
-        BootOta_Listen(g_bootloader_status == BOOT_STATUS_HANDOFF);
-    }
+    BootOta_Listen(g_bootloader_status == BOOT_STATUS_HANDOFF);
     /* 只有监听结束后状态仍允许跳转，才进入 APP 的复位入口。 */
     if (g_bootloader_status == BOOT_STATUS_HANDOFF) {
+        BootOta_PrepareJump();
         jump_to_app(vectors);
         /* 跳转函数返回表示重映射失败，重新进入 UART 恢复监听。 */
-        if (uart_ready && BootOta_Init()) {
-            BootOta_Listen(0);
-        }
+        BootOta_Init();
+        BootOta_Listen(0);
     }
 
     for (;;) {

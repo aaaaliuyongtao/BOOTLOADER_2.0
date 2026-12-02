@@ -1,0 +1,13 @@
+# 忽略所有文件
+*
+
+# 放行源文件和项目文件
+!*.c
+!*.h
+!*.s
+!*.sct
+!*.uvprojx
+!*.uvoptx
+
+# 放行 .gitignore 自身
+!.gitignore
