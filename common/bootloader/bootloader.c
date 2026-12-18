@@ -161,14 +161,14 @@ int main(void)
 
     g_bootloader_ready = 0x424F4F54u;
     g_bootloader_status = check_app(vectors);
-    BootOta_Listen(g_bootloader_status == BOOT_STATUS_HANDOFF);
+    BootOta_Listen();
     /* 只有监听结束后状态仍允许跳转，才进入 APP 的复位入口。 */
     if (g_bootloader_status == BOOT_STATUS_HANDOFF) {
         BootOta_PrepareJump();
         jump_to_app(vectors);
         /* 跳转函数返回表示重映射失败，重新进入 UART 恢复监听。 */
         BootOta_Init();
-        BootOta_Listen(0);
+        BootOta_Listen();
     }
 
     for (;;) {

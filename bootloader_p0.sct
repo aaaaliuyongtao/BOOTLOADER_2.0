@@ -6,10 +6,11 @@ LR_IROM1 0x10000000 0x00001000 {
     .ANY (+RO)
     .ANY (+XO)
   }
-  RW_IRAM1 0x20000100 0x00000F00 {
+  ; Separate APP/S26 pages, with room for the optional MTP_TRACE_S26 counters.
+  RW_IRAM1 0x20000100 0x00001300 {
     .ANY (+RW +ZI)
   }
-  BOOT_RAM 0x20001000 0x00000600 {
+  BOOT_RAM 0x20001400 0x00000600 {
     .ANY (.ramfunc)
   }
 }

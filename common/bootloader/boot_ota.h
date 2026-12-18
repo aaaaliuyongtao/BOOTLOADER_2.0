@@ -7,8 +7,8 @@
 int BootClock_Init(void);
 /* Consume the retained OTA request and initialize UART1 and SysTick. */
 void BootOta_Init(void);
-/* A valid App bounds the listener window. An invalid App waits for recovery. */
-void BootOta_Listen(int app_valid);
+/* Only BOOT_STATUS_HANDOFF permits return on timeout or cancellation. */
+void BootOta_Listen(void);
 /* Clear the OTA boot mark before a normal hand-off to the App. */
 void BootOta_PrepareJump(void);
 

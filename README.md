@@ -28,11 +28,11 @@ cannot detect an incomplete factory image with valid vectors. An accidental
 all-FF sector is indistinguishable from a new unit. Nonblank S26 with no
 valid record stays in recovery. Do not clear S26 to recover a partial APP.
 
-Use the matching APP and Bootloader. In the APP project, tools/M0_OTA_Tool.py
+Use the matching APP and Bootloader. In the workspace, tools/M0_OTA_Tool.py
 status lists the ring. flash-app appends START, verifies APP, then commits.
 write-s26 compares the selected BIN with the board before appending VALID.
-Offline test with Unicorn installed: python tools/check_s26.py after building
-both Keil targets with their map files in adjacent project directories.
+With Unicorn installed, run `python tools/check_s26.py` from the workspace
+root after building both Keil targets and generating their BIN and MAP files.
 Use --snapshot with the original 1024-byte seq 62 dump to replay the
 slot 14 failure. Otherwise the test synthesizes the damaged record.
 At 0x10006BBC expect 0x21C66001, then 0xFFFFFFFF, then 0xA9C66081
@@ -44,9 +44,14 @@ only for the same seq 63 START, version 1.0.4 and B image CRC 0xFB5009D1.
   Run 20 successful OTA rounds alternating two distinct images. Verify each
   reboot, version and CRC. Check slot 0 sequence 17 and 33 after rounds 8
   and 16, and slot 8 sequence 41 after round 20 (no extra START sessions).
-- On a test unit, interrupt power during factory init, START, APP and FINISH.
-  Read S26 and verify the actual APP against the known BIN before accepting
-  handoff. START or invalid image requires retransmission from START.
+- Start from a verified APP. Interrupt after the START ACK and after each
+  DATA ACK for seq 0, 1 and 2. Check that S26 and APP remain byte-for-byte
+  unchanged and the old APP boots. Repeat with ABORT and with a 6 s timeout.
+  After the DATA 3 ACK, verify pending START and recovery on reset or ABORT.
+  On a short image (<1024 B), the first write occurs in FINISH.
+- Check the ESP32 timeout on the first page ACK with blank and reused S26
+  slots. It must cover S26 prewrite, append, verification and APP page writes,
+  including retries. For short images check the FINISH ACK instead.
 - For a bench-only build define MTP_TRACE_S26 in Keil and rebuild. Watch
   g_s26_polls[0..255] after a successful S26 write before the next write.
   Index 15 corresponds to 0x1000683C. Compare counts for changed and
@@ -63,9 +68,15 @@ The enum values are in `common/bootloader/bootloader.h`.
 UART1 uses GPIO12 RX and GPIO13 TX, 115200 baud, 8N1 by default.
 The valid-APP boot window is 250 ms. A received 0xFE holds the loader
 for up to 6 seconds before START. An invalid APP stays in recovery.
-After a valid START, a failed or interrupted transfer requires the full
-APP BIN again from START.
+Supply the APP BIN linked at 0x10001000. A START ACK accepts the session in
+RAM. Before the first S26 write, ABORT (after a 150 ms ACK window) or 6 s
+of inactivity returns to the previously verified APP, if available.
 
-Supply the APP BIN linked at 0x10001000. START persists the pending state
-before accepting DATA. FINISH commits only after verifying the APP from MTP.
-Duplicate START before DATA and FINISH in the ACK window reuse the record.
+The first full page (DATA seq 3), or FINISH for a shorter image, persists
+and verifies START in S26 before erasing any APP bytes. Separate RAM pages
+hold the incoming APP data and the S26 snapshot. If the S26 write fails,
+the APP is left untouched and the loader stays in recovery because the
+metadata may have changed. Once writing has started, cancellation or timeout
+requires retransmission from START. FINISH commits only after verifying the
+image from MTP. Repeated pre-DATA STARTs and duplicate DATA 3 or FINISH
+ACK retries do not append extra records.

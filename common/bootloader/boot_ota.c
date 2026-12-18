@@ -41,12 +41,12 @@ volatile uint8_t g_ota_boot_pending = 0u;
 
 enum { CMD_START = 1, CMD_DATA, CMD_FINISH, CMD_ABORT };
 
-/* 复用 1 KiB 缓冲区，接收时缓存 APP 整页，提交时在此构造 S26。 */
+/* 首次写 APP 之前要提交 START，S26 快照不能覆盖已收齐的 APP 页。 */
 static union {
     uint32_t words[MTP_SECTOR_SIZE / 4u];
     uint8_t bytes[MTP_SECTOR_SIZE];
     BootMetadata metadata[BOOT_META_COUNT];
-} page;
+} page, meta_page;
 
 /* 帧格式：AA | 命令 | 序号 2B | 长度 2B | 载荷 | CRC8 | 05。缓冲区跳过 AA。 */
 static uint8_t frame[5u + DATA_SIZE + 2u];
@@ -256,32 +256,21 @@ static uint32_t parse_version(const uint8_t *p, unsigned length)
     return 100u * value + part;
 }
 
-/* 以 APP 起始地址为基准，连续重写已缓存的一整页。 */
-static int write_page(uint32_t offset)
-{
-    uint32_t address = BOOT_APP_START_ADDR + offset;
-    /* APP 先整页写入 0xFF，回读通过后再写目标数据。 */
-    if (flash_erase_page(address) != MTP_OK) {
-        return 0;
-    }
-    return flash_sector_write(address, page.bytes, sizeof(page.bytes)) == MTP_OK;
-}
-
 /* Both phases write the complete RAM snapshot and verify all 16 slots. */
 static int metadata_flush(void)
 {
     const volatile uint32_t *src = (const volatile uint32_t *)BOOT_META_ADDR;
     unsigned i, attempt;
     for (attempt = 0; attempt < 2u; ++attempt) {
-        if (flash_metadata_write(page.bytes, sizeof(page.bytes)) != MTP_OK) {
+        if (flash_metadata_write(meta_page.bytes, sizeof(meta_page.bytes)) != MTP_OK) {
             return 0; /* Driver already retried timeout / immediate readback. */
         }
         mtp_settle_ms(20u);
         for (i = 0; i < BOOT_META_SIZE / 4u; ++i) {
             uint32_t actual = src[i];
-            if (actual != page.words[i]) {
+            if (actual != meta_page.words[i]) {
                 g_mtp_diagnostic.address = BOOT_META_ADDR + i * 4u;
-                g_mtp_diagnostic.expected = page.words[i];
+                g_mtp_diagnostic.expected = meta_page.words[i];
                 g_mtp_diagnostic.actual = actual;
                 g_mtp_diagnostic.result = MTP_ERROR_VERIFY;
                 break;
@@ -297,26 +286,26 @@ static int metadata_append(uint32_t size, uint32_t crc, uint32_t version, uint32
 {
     const volatile uint32_t *src = (const volatile uint32_t *)BOOT_META_ADDR;
     const volatile BootMetadata *last = Boot_Latest();
-    BootMetadata *m = page.metadata;
+    BootMetadata *m = meta_page.metadata;
     uint32_t sequence = last ? last->sequence + 1u : 1u;
     unsigned i, offset;
     for (i = 0; i < BOOT_META_SIZE / 4u; ++i) {
-        page.words[i] = src[i];
+        meta_page.words[i] = src[i];
     }
     if (last) {
         m += (last - (const volatile BootMetadata *)BOOT_META_ADDR + 1u) % BOOT_META_COUNT;
     }
 #if BOOT_META_SKIP_SLOT0
-    if (m == page.metadata) ++m;
+    if (m == meta_page.metadata) ++m;
 #endif
     /* Prewrite FF only in the target slot, including torn or invalid records.
        A blank slot needs no extra sector write. Never advance on failure. */
-    offset = (unsigned)(m - page.metadata) * sizeof(*m);
+    offset = (unsigned)(m - meta_page.metadata) * sizeof(*m);
     for (i = 0; i < sizeof(*m); ++i) {
-        if (page.bytes[offset + i] != 0xFFu) break;
+        if (meta_page.bytes[offset + i] != 0xFFu) break;
     }
     if (i != sizeof(*m)) {
-        for (; i < sizeof(*m); ++i) page.bytes[offset + i] = 0xFFu;
+        for (; i < sizeof(*m); ++i) meta_page.bytes[offset + i] = 0xFFu;
         if (!metadata_flush()) return 0;
     }
     m->magic = BOOT_META_MAGIC;
@@ -349,28 +338,35 @@ BootStatus BootOta_FactoryCommit(const volatile uint32_t *vectors)
     return BOOT_STATUS_INVALID_METADATA;
 }
 
-static int handle_start(const uint8_t *data, unsigned length, int *app_valid)
+/* DATA 和 FINISH 共用此入口，镜像不足 1 KiB 时由 FINISH 写第一页。 */
+static int write_page(uint32_t offset)
 {
-    uint32_t size, crc, version;
+    uint32_t address = BOOT_APP_START_ADDR + offset;
+    if (offset == 0u) {
+        /* 一旦开始改写 S26，即使回读失败也不能再沿用旧的启动许可。 */
+        g_bootloader_status = BOOT_STATUS_INVALID_METADATA;
+        if (!metadata_append(image_size, image_crc, image_version, 0u)) return 0;
+    }
+    if (flash_erase_page(address) != MTP_OK) {
+        return 0;
+    }
+    return flash_sector_write(address, page.bytes, sizeof(page.bytes)) == MTP_OK;
+}
+
+static int handle_start(const uint8_t *data, unsigned length)
+{
+    uint32_t size;
     if (length < 9u || data[8] > 16u || length != 9u + data[8]) {
         return 0;
     }
     size = read_be32(data);
-    crc = read_be32(data + 4);
     if (!Boot_ImageSizeValid(size)) {
         return 0;
     }
-    version = parse_version(data + 9, data[8]);
-    if (size == image_size && crc == image_crc && version == image_version && received == 0u) {
-        return 1; /* 首包 DATA 前收到同一镜像的 START 重发，补发 ACK。 */
-    }
-    image_size = 0;
-    *app_valid = 0; /* 即使写入报告失败，S26 也可能已发生变化，因此禁止跳回旧 APP。 */
-    g_bootloader_status = BOOT_STATUS_INVALID_METADATA;
-    if (!metadata_append(size, crc, version, 0u)) return 0;
+    /* START 只准备 RAM 会话。重发 START 同样从 DATA 0 开始，不写 S26。 */
     image_size = size;
-    image_crc = crc;
-    image_version = version;
+    image_crc = read_be32(data + 4);
+    image_version = parse_version(data + 9, data[8]);
     received = 0;
     next_seq = 0;
     return 1;
@@ -464,7 +460,7 @@ void BootOta_PrepareJump(void)
         *(volatile uint32_t *)BOOT_OTA_BOOT_MARK_ADDR = 0u;
     }
 }
-void BootOta_Listen(int app_valid)
+void BootOta_Listen(void)
 {
     unsigned count = 0, length = 0;
     uint32_t last = now();
@@ -482,7 +478,7 @@ void BootOta_Listen(int app_valid)
                 (((unsigned)frame[3] << 8) | frame[4]) == payload_size &&
                 frame[payload_size + 6u] == TAIL &&
                 frame[payload_size + 5u] == frame_crc(frame, payload_size + 5u)) {
-                ok = handle_start(&frame[5], payload_size, &app_valid);
+                ok = handle_start(&frame[5], payload_size);
             }
         }
         request_seen = 0;
@@ -506,12 +502,13 @@ void BootOta_Listen(int app_valid)
             g_bootloader_status = BOOT_STATUS_HANDOFF;
             return;
         }
-        /* 旧 APP 有效时结束监听并返回。失效时丢弃会话，继续等待重刷。 */
-        if (!committed && time - (app_valid ? boot_wait_started : last) >= idle) {
-            if (app_valid) {
+        /* START 后按接收活动计时，首写前仍允许返回原先通过校验的 APP。 */
+        if (!committed && time - (image_size ? last : boot_wait_started) >= idle) {
+            image_size = 0;
+            if (g_bootloader_status == BOOT_STATUS_HANDOFF) {
                 return;
             }
-            image_size = 0;
+            boot_wait_started = time;
             idle = SESSION_MS;
         }
         if (count != 0u && time - last >= FRAME_GAP_MS) {
@@ -561,8 +558,8 @@ void BootOta_Listen(int app_valid)
                 switch (frame[0]) {
                 case CMD_START:
                     if (!committed) {
-                        ok = handle_start(data, length, &app_valid);
-                        if (!app_valid) { idle = SESSION_MS; }
+                        ok = handle_start(data, length);
+                        if (ok) { idle = SESSION_MS; }
                     }
                     break;
                 case CMD_DATA:
@@ -580,6 +577,8 @@ void BootOta_Listen(int app_valid)
                 case CMD_ABORT:
                     if (!committed && length == 0u) {
                         image_size = 0;
+                        /* 留出 ACK 发送时间。已开始写入时仍留在恢复模式。 */
+                        idle = FRAME_GAP_MS;
                         ok = 1;
                     }
                     break;
@@ -587,6 +586,7 @@ void BootOta_Listen(int app_valid)
             }
             reply(ok);
             last = now();
+            if (ok) boot_wait_started = last;
         }
     }
 }
