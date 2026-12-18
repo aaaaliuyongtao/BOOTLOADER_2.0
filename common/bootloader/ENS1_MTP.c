@@ -75,11 +75,20 @@ static MTP_RAMFUNC uint32_t sector_word(const volatile uint8_t *data)
            ((uint32_t)data[3] << 24);
 }
 
-static MTP_RAMFUNC int mtp_wait_done(uint32_t limit)
+/* Optional bench build: poll counts per word of the last S26 attempt.
+   Counts measure DONE latency, not programming pulses or endurance. */
+#ifdef MTP_TRACE_S26
+volatile uint32_t g_s26_polls[MTP_SECTOR_SIZE / 4u];
+#endif
+static MTP_RAMFUNC uint32_t mtp_wait_done(uint32_t limit)
 {
     while (limit-- != 0u) {
         if ((CMSDK_MTPREG->MTP_SR & MTP_STATUS_DONE) != 0u) {
+#ifdef MTP_TRACE_S26
+            return MTP_WORD_POLL_LIMIT - limit;
+#else
             return 1;
+#endif
         }
     }
     return 0;
@@ -131,8 +140,13 @@ static MTP_RAMFUNC MtpResult mtp_sector_operation(uint32_t address, const uint8_
 
         for (offset = 0u; offset < MTP_SECTOR_SIZE; offset += sizeof(uint32_t)) {
             uint32_t expected = data == NULL ? 0xFFFFFFFFu : sector_word(data + offset);
+            uint32_t polls;
             flash[offset / sizeof(uint32_t)] = expected;
-            if (!mtp_wait_done(MTP_WORD_POLL_LIMIT)) {
+            polls = mtp_wait_done(MTP_WORD_POLL_LIMIT);
+#ifdef MTP_TRACE_S26
+            if (address == BOOT_META_ADDR) g_s26_polls[offset / 4u] = polls;
+#endif
+            if (!polls) {
                 g_mtp_diagnostic.address = address + offset;
                 g_mtp_diagnostic.expected = expected;
                 g_mtp_diagnostic.status = CMSDK_MTPREG->MTP_SR;

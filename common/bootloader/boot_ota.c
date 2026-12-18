@@ -9,6 +9,7 @@
 #define TAIL            OTA_FRAME_TAIL
 #define TRIGGER         OTA_TRIGGER_BYTE
 #define DATA_SIZE       256u
+#define BOOT_META_SKIP_SLOT0 0  /* 1：只写槽 1～15，0：写槽 0～15 */
 #define BOOT_WINDOW_MS  250u  /* APP 有效时的上电监听窗口。 */
 #define SESSION_MS      6000u /* 握手后等待 START，或升级中等待后续数据。 */
 #define FRAME_GAP_MS    150u  /* 帧内相邻字节的接收超时。 */
@@ -44,7 +45,7 @@ enum { CMD_START = 1, CMD_DATA, CMD_FINISH, CMD_ABORT };
 static union {
     uint32_t words[MTP_SECTOR_SIZE / 4u];
     uint8_t bytes[MTP_SECTOR_SIZE];
-    BootMetadata metadata;
+    BootMetadata metadata[BOOT_META_COUNT];
 } page;
 
 /* 帧格式：AA | 命令 | 序号 2B | 长度 2B | 载荷 | CRC8 | 05。缓冲区跳过 AA。 */
@@ -128,6 +129,7 @@ int BootClock_Init(void)
         CMSDK_SYSCON->RST_FLAG_CLR = CMSDK_SYSCON_PORRST_FLAG_Msk;
     }
 
+#if 1 /* HSE requires a matching APP ClockInit(). Keep 32 MHz HSI and SWD. */
     CMSDK_GPIO->DATAOUT |= CLOCK_SEL_GPIO;
     CMSDK_GPIO->OE &= ~(1u << 0);
     CMSDK_GPIO->IE |= 1u << 0;
@@ -144,6 +146,7 @@ int BootClock_Init(void)
         SysTick->CTRL = 0u;
         return 0;
     }
+#endif
 
     /* 不要停 SysTick：BootOta_Listen() 的 250ms/6s/3s 超时全靠 now()。 */
     SystemCoreClock = BOOT_CLOCK_HZ;
@@ -257,61 +260,98 @@ static uint32_t parse_version(const uint8_t *p, unsigned length)
 static int write_page(uint32_t offset)
 {
     uint32_t address = BOOT_APP_START_ADDR + offset;
-    /* 先擦成 0xFF 再写：直接覆盖旧 APP 时 MTP 会在个别字上卡死。 */
+    /* APP 先整页写入 0xFF，回读通过后再写目标数据。 */
     if (flash_erase_page(address) != MTP_OK) {
         return 0;
     }
     return flash_sector_write(address, page.bytes, sizeof(page.bytes)) == MTP_OK;
 }
 
-/* Build a 64-byte BootMetadata record in the shared page buffer.
-   state = BOOT_META_VALID for a committed image, 0 while OTA is in progress. */
-static void metadata_build(uint32_t size, uint32_t crc, uint32_t version, uint32_t state)
+/* Both phases write the complete RAM snapshot and verify all 16 slots. */
+static int metadata_flush(void)
 {
-    unsigned i;
-    for (i = 0; i < sizeof(page.words) / sizeof(page.words[0]); ++i) {
-        page.words[i] = 0xFFFFFFFFu;
+    const volatile uint32_t *src = (const volatile uint32_t *)BOOT_META_ADDR;
+    unsigned i, attempt;
+    for (attempt = 0; attempt < 2u; ++attempt) {
+        if (flash_metadata_write(page.bytes, sizeof(page.bytes)) != MTP_OK) {
+            return 0; /* Driver already retried timeout / immediate readback. */
+        }
+        mtp_settle_ms(20u);
+        for (i = 0; i < BOOT_META_SIZE / 4u; ++i) {
+            uint32_t actual = src[i];
+            if (actual != page.words[i]) {
+                g_mtp_diagnostic.address = BOOT_META_ADDR + i * 4u;
+                g_mtp_diagnostic.expected = page.words[i];
+                g_mtp_diagnostic.actual = actual;
+                g_mtp_diagnostic.result = MTP_ERROR_VERIFY;
+                break;
+            }
+        }
+        if (i == BOOT_META_SIZE / 4u) return 1;
     }
-    for (i = 0; i < offsetof(BootMetadata, reserved) / sizeof(page.words[0]); ++i) {
-        page.words[i] = 0;
-    }
-    page.metadata.magic = BOOT_META_MAGIC;
-    page.metadata.sequence = 1u;
-    page.metadata.state = state;
-    page.metadata.image_size = size;
-    page.metadata.image_crc32 = crc;
-    page.metadata.version = version;
-    page.metadata.record_crc32 = Boot_Crc32(page.bytes, offsetof(BootMetadata, record_crc32));
+    return 0;
 }
 
-static MtpResult metadata_build_and_write(uint32_t size, uint32_t crc, uint32_t version, uint32_t state)
+/* Snapshot S26 once. Retries must not advance the ring or reload torn data. */
+static int metadata_append(uint32_t size, uint32_t crc, uint32_t version, uint32_t state)
 {
-    MtpResult result;
-
-    /* 先擦成空白再写，保证每次都是 1->0 写入。
-       直接在旧记录上覆写时，MTP 会在个别字上卡死（实测停在 0x1000683C 超时）。 */
-    result = flash_metadata_erase();
-    if (result != MTP_OK) {
-        return result;
+    const volatile uint32_t *src = (const volatile uint32_t *)BOOT_META_ADDR;
+    const volatile BootMetadata *last = Boot_Latest();
+    BootMetadata *m = page.metadata;
+    uint32_t sequence = last ? last->sequence + 1u : 1u;
+    unsigned i, offset;
+    for (i = 0; i < BOOT_META_SIZE / 4u; ++i) {
+        page.words[i] = src[i];
     }
-    metadata_build(size, crc, version, state);
-    return flash_metadata_write(page.bytes, sizeof(page.bytes));
+    if (last) {
+        m += (last - (const volatile BootMetadata *)BOOT_META_ADDR + 1u) % BOOT_META_COUNT;
+    }
+#if BOOT_META_SKIP_SLOT0
+    if (m == page.metadata) ++m;
+#endif
+    /* Prewrite FF only in the target slot, including torn or invalid records.
+       A blank slot needs no extra sector write. Never advance on failure. */
+    offset = (unsigned)(m - page.metadata) * sizeof(*m);
+    for (i = 0; i < sizeof(*m); ++i) {
+        if (page.bytes[offset + i] != 0xFFu) break;
+    }
+    if (i != sizeof(*m)) {
+        for (; i < sizeof(*m); ++i) page.bytes[offset + i] = 0xFFu;
+        if (!metadata_flush()) return 0;
+    }
+    m->magic = BOOT_META_MAGIC;
+    m->sequence = sequence;
+    m->state = state;
+    m->image_size = size;
+    m->image_crc32 = crc;
+    m->version = version;
+    m->minimum_bootloader = m->build_id = m->flags = m->boot_attempts = 0;
+    for (i = 0; i < 5u; ++i) {
+        m->reserved[i] = 0xFFFFFFFFu;
+    }
+    m->record_crc32 = Boot_Crc32((const uint8_t *)m, offsetof(BootMetadata, record_crc32));
+    return metadata_flush();
 }
 
-/* Factory support: a virgin board only has the APP slot programmed and S26 is
-   blank. Hash the whole APP slot and commit a valid metadata record ourselves,
-   so production never has to touch S26. */
+/* Only a completely blank S26 permits establishing the factory CRC baseline. */
 BootStatus BootOta_FactoryCommit(const volatile uint32_t *vectors)
 {
-    uint32_t crc = Boot_Crc32((const volatile uint8_t *)vectors, BOOT_APP_MAX_SIZE);
-    if (metadata_build_and_write(BOOT_APP_MAX_SIZE, crc, 0u, BOOT_META_VALID) != MTP_OK) {
-        return BOOT_STATUS_INVALID_METADATA;
+    unsigned i;
+    const volatile uint32_t *src = (const volatile uint32_t *)BOOT_META_ADDR;
+    for (i = 0; i < BOOT_META_SIZE / 4u; ++i) {
+        if (src[i] != 0xFFFFFFFFu) return BOOT_STATUS_INVALID_METADATA;
     }
-    return BOOT_STATUS_HANDOFF;
+    if (Boot_AppVectorsValid(vectors, BOOT_APP_MAX_SIZE) &&
+        metadata_append(BOOT_APP_MAX_SIZE, Boot_Crc32((const volatile uint8_t *)vectors,
+                        BOOT_APP_MAX_SIZE), 0u, BOOT_META_VALID)) {
+        return BOOT_STATUS_HANDOFF;
+    }
+    return BOOT_STATUS_INVALID_METADATA;
 }
+
 static int handle_start(const uint8_t *data, unsigned length, int *app_valid)
 {
-    uint32_t size, crc;
+    uint32_t size, crc, version;
     if (length < 9u || data[8] > 16u || length != 9u + data[8]) {
         return 0;
     }
@@ -320,21 +360,17 @@ static int handle_start(const uint8_t *data, unsigned length, int *app_valid)
     if (!Boot_ImageSizeValid(size)) {
         return 0;
     }
-    if (size == image_size && crc == image_crc && received == 0u) {
+    version = parse_version(data + 9, data[8]);
+    if (size == image_size && crc == image_crc && version == image_version && received == 0u) {
         return 1; /* 首包 DATA 前收到同一镜像的 START 重发，补发 ACK。 */
     }
     image_size = 0;
-    *app_valid = 0; /* 即使擦除报告失败，S26 也可能已发生变化，因此禁止跳回旧 APP。 */
+    *app_valid = 0; /* 即使写入报告失败，S26 也可能已发生变化，因此禁止跳回旧 APP。 */
     g_bootloader_status = BOOT_STATUS_INVALID_METADATA;
-    /* Write an "in progress" record instead of blanking S26: a failed transfer
-       must stay distinguishable from a virgin (never programmed) metadata page. */
-    if (metadata_build_and_write(size, crc, parse_version(data + 9, data[8]), 0u) != MTP_OK) {
-        return 0;
-    }
-    /* S26 已整页写为 0xFF 并回读确认，此后才允许接收 DATA 并写入 APP。 */
+    if (!metadata_append(size, crc, version, 0u)) return 0;
     image_size = size;
     image_crc = crc;
-    image_version = parse_version(data + 9, data[8]);
+    image_version = version;
     received = 0;
     next_seq = 0;
     return 1;
@@ -368,7 +404,7 @@ static int handle_data(const uint8_t *data, unsigned length, unsigned seq)
     for (i = 0; i < length; ++i) {
         page.bytes[offset + i] = data[i];
     }
-    /* 首包包含全部向量表，在擦写 APP 页前先检查向量的入口与栈指针。 */
+    /* 首包包含全部向量表，在写入 APP 页前先检查向量的入口与栈指针。 */
     if (received == 0u && !Boot_AppVectorsValid(page.words, image_size)) {
         image_size = 0;
         return 0;
@@ -383,17 +419,6 @@ static int handle_data(const uint8_t *data, unsigned length, unsigned seq)
     last_size = (uint16_t)length;
     ++next_seq;
     return 1;
-}
-
-/* 按 check_app 的规则校验 S26 记录本身（magic / state / record_crc）。 */
-static int metadata_record_ok(void)
-{
-    const volatile BootMetadata *meta = (const volatile BootMetadata *)BOOT_META_ADDR;
-    if (meta->magic != BOOT_META_MAGIC || meta->state != BOOT_META_VALID) {
-        return 0;
-    }
-    return Boot_Crc32((const volatile uint8_t *)meta,
-                      (uint32_t)offsetof(BootMetadata, record_crc32)) == meta->record_crc32;
 }
 
 static int handle_finish(const uint8_t *data, unsigned length, int committed)
@@ -425,23 +450,9 @@ static int handle_finish(const uint8_t *data, unsigned length, int committed)
         return 0;
     }
 
-    if (metadata_build_and_write(image_size, image_crc, image_version, BOOT_META_VALID) != MTP_OK) {
+    if (!metadata_append(image_size, image_crc, image_version, BOOT_META_VALID)) {
         image_size = 0;
         return 0;
-    }
-    /* 记录自检：临界写入可能骗过即时校验、几毫秒后才回弹，
-       这里等 20 ms 再按 check_app 的规则验一遍，失败重写一次。 */
-    mtp_settle_ms(20u);
-    if (!metadata_record_ok()) {
-        if (metadata_build_and_write(image_size, image_crc, image_version, BOOT_META_VALID) != MTP_OK) {
-            image_size = 0;
-            return 0;
-        }
-        mtp_settle_ms(20u);
-        if (!metadata_record_ok()) {
-            image_size = 0;
-            return 0;
-        }
     }
     return 1;
 }

@@ -24,7 +24,7 @@
 #define BOOT_META_MAGIC      0x31534E45u /* 按小端字节顺序存放的 "ENS1" 标记。 */
 #define BOOT_META_VALID      1u
 
-/* S26 起始处的 64 字节提交记录。新镜像写完并校验通过后，由 OTA 流程写入。 */
+/* S26 中的 64 字节提交记录。新镜像写完并校验通过后，由 OTA 流程写入。 */
 typedef struct {
     uint32_t magic;
     uint32_t sequence;
@@ -39,6 +39,9 @@ typedef struct {
     uint32_t reserved[5];
     uint32_t record_crc32; /* 对记录的前 60 字节计算 CRC32。 */
 } BootMetadata;
+
+#define BOOT_META_COUNT (BOOT_META_SIZE / sizeof(BootMetadata))
+const volatile BootMetadata *Boot_Latest(void);
 
 /* 启动检查结果，可在 Keil Watch 中查看 g_bootloader_status。 */
 typedef enum {

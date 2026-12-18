@@ -79,16 +79,30 @@ BootStatus Boot_CheckImage(uint32_t size, uint32_t crc)
     return Boot_AppVectorsValid(vectors, size) ? BOOT_STATUS_HANDOFF : BOOT_STATUS_INVALID_VECTOR;
 }
 
-/* 先验证 S26 的提交记录，再使用记录中的长度和 CRC32 检查镜像。 */
-static BootStatus check_app(const volatile BootMetadata *metadata)
+/* START and FINISH share one serial number space, including UINT32 wrap. */
+const volatile BootMetadata *Boot_Latest(void)
 {
-    if (metadata->magic != BOOT_META_MAGIC ||
-        metadata->state != BOOT_META_VALID ||
-        Boot_Crc32((const volatile uint8_t *)metadata,
-                   offsetof(BootMetadata, record_crc32)) != metadata->record_crc32) {
-        return BOOT_STATUS_INVALID_METADATA;
+    const volatile BootMetadata *p = (const volatile BootMetadata *)BOOT_META_ADDR;
+    const volatile BootMetadata *best = NULL;
+    unsigned i;
+    for (i = 0; i < BOOT_META_COUNT; ++i, ++p) {
+        if (p->magic == BOOT_META_MAGIC && p->state <= BOOT_META_VALID &&
+            Boot_ImageSizeValid(p->image_size) &&
+            Boot_Crc32((const volatile uint8_t *)p, offsetof(BootMetadata, record_crc32)) == p->record_crc32 &&
+            (!best || (int32_t)(p->sequence - best->sequence) > 0)) {
+            best = p;
+        }
     }
-    return Boot_CheckImage(metadata->image_size, metadata->image_crc32);
+    return best;
+}
+
+static BootStatus check_app(const volatile uint32_t *vectors)
+{
+    const volatile BootMetadata *m = Boot_Latest();
+    if (m && m->state == BOOT_META_VALID) {
+        return Boot_CheckImage(m->image_size, m->image_crc32);
+    }
+    return m ? BOOT_STATUS_INVALID_METADATA : BootOta_FactoryCommit(vectors);
 }
 
 /* ARMCC5 将参数放在 r0/r1。切换 MSP 后直接跳到 APP 的 Reset_Handler。 */
@@ -134,7 +148,6 @@ static void jump_to_app(const volatile uint32_t *vectors)
 
 int main(void)
 {
-    const volatile BootMetadata *metadata = (const volatile BootMetadata *)BOOT_META_ADDR;
     const volatile uint32_t *vectors = (const volatile uint32_t *)BOOT_APP_START_ADDR;
 
     if (!BootClock_Init()) {
@@ -147,13 +160,7 @@ int main(void)
     /* BootOta_Init() 已提前到 BootClock_Init() 里（HSI 切换之后）。 */
 
     g_bootloader_ready = 0x424F4F54u;
-    g_bootloader_status = check_app(metadata);
-    /* Factory fallback: virgin unit => S26 blank, APP valid => commit metadata. */
-    if (g_bootloader_status == BOOT_STATUS_INVALID_METADATA &&
-        *(const volatile uint32_t *)BOOT_META_ADDR == 0xFFFFFFFFu &&
-        Boot_AppVectorsValid(vectors, BOOT_APP_MAX_SIZE)) {
-        g_bootloader_status = BootOta_FactoryCommit(vectors);
-    }
+    g_bootloader_status = check_app(vectors);
     BootOta_Listen(g_bootloader_status == BOOT_STATUS_HANDOFF);
     /* 只有监听结束后状态仍允许跳转，才进入 APP 的复位入口。 */
     if (g_bootloader_status == BOOT_STATUS_HANDOFF) {
